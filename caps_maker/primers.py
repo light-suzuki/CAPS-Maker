@@ -146,7 +146,7 @@ def design_caps(
     design may be viewed/exported, but it is NOT labeled specificity-validated.
     """
     from .experiments import GelProfile
-    from .validation import run_primer_check
+    from .validation import primerblast_spec_args, run_primer_check
     from .dcaps import design_dcaps_for_pair
 
     if not databases:
@@ -176,6 +176,7 @@ def design_caps(
             "--product-size", f"{product_min}-{product_max}",
             "--num-return", str(num_pairs),
             "--format", "json",
+            *primerblast_spec_args(),
         ]
         for db in databases:
             command.extend(["--db", db])
@@ -194,6 +195,7 @@ def design_caps(
     rows: List[dict] = []
     mapped = dcaps_count = 0
     checked: Dict[Tuple[str, str], Sequence[dict]] = {}
+    emitted_dcaps: set = set()
     for rank, pair in enumerate(data.get("pairs", []), 1):
         amplicons = _amplicons_for_pair(pair, a, b, alignment)
         if amplicons is None:
@@ -241,6 +243,11 @@ def design_caps(
             for row in candidates:
                 f, rev = row["Forward(5'-3')"], row["Reverse(5'-3')"]
                 key = (f, rev)
+                # Different parent pairs can yield the same dCAPS design.
+                design = (f, rev, row.get("酵素"), row.get("人工ミスマッチ位置(A配列1-based)"))
+                if design in emitted_dcaps:
+                    continue
+                emitted_dcaps.add(design)
                 if key not in checked:
                     checked[key] = run_primer_check(
                         f, rev, databases, timeout=timeout,
