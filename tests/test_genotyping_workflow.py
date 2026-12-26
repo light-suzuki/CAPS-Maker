@@ -131,6 +131,34 @@ def test_scoring_sheet_rejects_foreign_layout():
         read_scoring_sheet("sample,M1\nx,AA\n".encode())
 
 
+@pytest.mark.parametrize("body, message", [
+    ("Role,Line\n", "マーカー名"),
+    ("Role,Line,M1,,M3\nProgeny,S,A,H,B", "マーカー名"),
+    ("Role,Line,M1,\nProgeny,S,A,B", "2行目.*マーカー名"),
+    ("Role,Line,M1\n\nProgeny,S,A,B", "3行目.*マーカー名"),
+    ("Role,Line,M1\nProgeny,,A", "個体名"),
+    ("Role,Line,M1\nPosition,,10\nPosition,,20", "3行目.*重複"),
+    ("Role,Line,M1\nReadable,,A/unknown", "2行目.*M1.*Readable"),
+    ("Role,Line,M1\nPosition,,inf", "2行目.*M1.*Position"),
+    ("Role,Line,M1\nPosition,,12.5", "2行目.*M1.*Position"),
+    ('Role,Line,M1\nProgeny,"sample,A', "引用符"),
+])
+def test_sheet_rejects_ambiguous_or_invalid_records_before_qc(body, message):
+    with pytest.raises(ValueError, match=message):
+        read_scoring_sheet(body.encode())
+
+
+def test_tsv_sheet_retains_quoted_names_and_allows_empty_padding():
+    text = ('\r\nRole\tLine\t"M,1,a,b"\tM2\t\r\n'
+            'Position\t\t100.0\tNA\r\nProgeny\tS1\tA\r\n\r\n'
+            'Progeny\tS2\tinvalid\tH\t\t\r\n')
+    sheet = read_scoring_sheet(text.encode("utf-8-sig"))
+    assert sheet.markers == ["M,1,a,b", "M2"]
+    assert sheet.calls[("Progeny", "S1")] == {"M,1,a,b": "A", "M2": "-"}
+    assert sheet.calls[("Progeny", "S2")] == {"M,1,a,b": "-", "M2": "H"}
+    assert sheet.problems[0]["行"] == 6
+
+
 def _at(pos, kind="共優性（3遺伝子型を識別）", chrom="chr1"):
     row = marker(kind, chrom=chrom, start=pos - 200, end=pos + 200)
     row["標的座標(1-based)"] = pos

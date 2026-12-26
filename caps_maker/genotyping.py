@@ -263,28 +263,62 @@ class ScoredSheet:
     problems: List[dict]
 
 
+def _sheet_rows(text: str):
+    first = next((line for line in io.StringIO(text) if line.strip()), "")
+    delimiter = "\t" if first.split("\t", 1)[0].strip().strip('"') == "Role" else ","
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
+    try:
+        for row in reader:
+            if any(c.strip() for c in row):
+                yield reader.line_num, [c.strip() for c in row]
+    except csv.Error as exc:
+        raise ValueError(f"{reader.line_num}行目: 記録シートの引用符または列の形式が不正です。") from exc
+
+
+def _readable_codes(text: str):
+    return {normalize_call(c) for c in text.split("/") if c.strip()} or None
+
+
 def read_scoring_sheet(data: bytes) -> ScoredSheet:
-    text = data.decode("utf-8-sig")
-    dialect = "\t" if text.split("\n", 1)[0].count("\t") > text.split("\n", 1)[0].count(",") else ","
-    rows = [r for r in csv.reader(io.StringIO(text), delimiter=dialect) if any(c.strip() for c in r)]
-    if not rows or [c.strip() for c in rows[0][:2]] != ["Role", "Line"]:
+    rows = _sheet_rows(data.decode("utf-8-sig"))
+    _, header = next(rows, (0, []))
+    if header[:2] != ["Role", "Line"]:
         raise ValueError("1行目は Role, Line, マーカー名… の記録シート形式にしてください。")
-    header = [c.strip() for c in rows[0]]
-    markers = [m for m in header[2:] if m]
+    while header[-1] == "":
+        header.pop()
+    markers = header[2:]
+    if not markers or not all(markers):
+        raise ValueError("各列にマーカー名を指定してください。")
     if len(set(markers)) != len(markers):
         raise ValueError("マーカー名が重複しています。")
     info: Dict[str, Dict[str, str]] = {}
     individuals, calls, problems = [], {}, []
-    for line_no, raw in enumerate(rows[1:], start=2):
+    for line_no, raw in rows:
+        if any(raw[len(header):]):
+            raise ValueError(f"{line_no}行目: マーカー名のない列に値があります。")
         raw = raw + [""] * (len(header) - len(raw))
-        role, line = raw[0].strip(), raw[1].strip()
-        values = dict(zip(header[2:], (v.strip() for v in raw[2:])))
+        role, line = raw[:2]
+        values = dict(zip(markers, raw[2:]))
         if role in INFO_ROLES:
-            info[role] = {m: values.get(m, "") for m in markers}
+            if role in info:
+                raise ValueError(f"{line_no}行目: {role} 行が重複しています。")
+            for marker, value in values.items():
+                try:
+                    if role == "Readable":
+                        _readable_codes(value)
+                    elif role == "Position" and value and value.upper() not in ("NA", "-"):
+                        position = float(value)
+                        if not position.is_integer() or position < 1:
+                            raise ValueError
+                except ValueError as exc:
+                    raise ValueError(f"{line_no}行目: {marker} の {role}「{value}」が不正です。") from exc
+            info[role] = values
             continue
         if role not in (*CONTROL_ROLES, "Progeny"):
             problems.append({"行": line_no, "個体": line, "マーカー": "", "内容": f"不明なRole「{role}」の行を無視"})
             continue
+        if role == "Progeny" and not line:
+            raise ValueError(f"{line_no}行目: 後代の個体名を指定してください。")
         key = (role, line or role)
         if key in calls:
             raise ValueError(f"{line_no}行目: 個体「{key[1]}」が重複しています。")
@@ -368,7 +402,7 @@ def qc_report(sheet: ScoredSheet, population: str) -> Tuple[List[dict], List[dic
     readable = {}
     for marker in sheet.markers:
         text = sheet.info.get("Readable", {}).get(marker, "")
-        readable[marker] = {normalize_call(c) for c in text.split("/") if c.strip()} or None
+        readable[marker] = _readable_codes(text)
     progeny = [k for k in sheet.individuals if k[0] == "Progeny"]
     table = []
     for marker in sheet.markers:
